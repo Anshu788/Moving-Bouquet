@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Animated Particle Bouquet</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #04010a;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #fff3e0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+    canvas:active { cursor: grabbing; }
+
+    .hud {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 10px 14px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: rgba(14, 7, 24, 0.72);
+      border: 1px solid rgba(255, 210, 140, 0.24);
+      backdrop-filter: blur(10px);
+      font-size: 13px;
+      max-width: 94vw;
+    }
+    .status-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 190px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ff4d88;
+      box-shadow: 0 0 10px #ff4d88;
+      transition: background 0.6s, box-shadow 0.6s;
+      flex-shrink: 0;
+    }
+    .bar {
+      width: 72px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .bar-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #ff4d88, #ffc777);
+    }
+    button {
+      border: 1px solid rgba(255, 232, 200, 0.25);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff3e0;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    button:hover {
+      background: rgba(255, 255, 255, 0.18);
+      border-color: rgba(255, 232, 200, 0.45);
+    }
+    button.active {
+      border-color: #ffc777;
+      color: #ffc777;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div class="hud">
+    <div class="status-wrap">
+      <span class="dot" id="dot"></span>
+      <span id="status">Preparing particles...</span>
+      <div class="bar" id="bar"><div class="bar-fill" id="barFill"></div></div>
+    </div>
+    <button id="replayBtn">Replay Build</button>
+    <button id="speedBtn">Speed: 1×</button>
+    <button id="autoColorBtn" class="active">Auto Color: On</button>
+    <button id="nextColorBtn">Next Color</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const gl = canvas.getContext("webgl", { antialias: true });
+    if (!gl) {
+      document.body.innerHTML = "<p style='color:#fff;padding:24px'>WebGL is not supported in this browser.</p>";
+      throw new Error("WebGL unavailable");
+    }
+
+    // Palette roles: [roseA, roseB, paper, leaves, blossoms, bow, fairyLights]
+    const PALETTES = [
+      {
+        name: "Original Rose",
+        colors: ["#ff4d88", "#ffe8c8", "#c22e68", "#ffc777", "#fff3e0", "#fff3e0", "#ffc777"],
+      },
+      {
+        name: "Midnight Sapphire",
+        colors: ["#3a86ff", "#bde0fe", "#1d3557", "#72efdd", "#e0fbff", "#caf0f8", "#ffd166"],
+      },
+      {
+        name: "Lavender Dream",
+        colors: ["#c77dff", "#ffe5ec", "#5a189a", "#98f5e1", "#f8edff", "#f3d5ff", "#ffe66d"],
+      },
+      {
+        name: "Crimson Velvet",
+        colors: ["#e63946", "#ffcad4", "#6a040f", "#e9c46a", "#fff1f2", "#ffd6a5", "#ffb703"],
+      },
+      {
+        name: "Emerald Mint",
+        colors: ["#2ec4b6", "#fefae0", "#0b4f4a", "#a7f3d0", "#ecfdf5", "#fde68a", "#ffd166"],
+      },
+      {
+        name: "Sunset Peach",
+        colors: ["#ff7b54", "#ffd56f", "#9b2226", "#a8dadc", "#fff3e6", "#ffecd2", "#ffee93"],
+      },
+    ];
+
+    const hexToRgb = (h) => [
+      parseInt(h.slice(1, 3), 16) / 255,
+      parseInt(h.slice(3, 5), 16) / 255,
+      parseInt(h.slice(5, 7), 16) / 255,
+    ];
+    const PAL_RGB = PALETTES.map((p) => p.colors.map(hexToRgb));
+
+    const clip = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const lin = (a, b, n, i) => a + ((b - a) * i) / (n - 1);
+
+    function turn(x, y, z, a, e = 0) {
+      const ce = Math.cos(e), se = Math.sin(e);
+      const x1 = x * ce + z * se;
+      const z1 = z * ce - x * se;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      return [x1 * ca - y * sa, x1 * sa + y * ca, z1];
+    }
+
+    function buildBouquet(bloom = 1.0) {
+      const pos = [];
+      const seed = [];
+      const meta = []; // [role, delay, size, alpha]
+
+      const add = (x, y, z, role, delay, size, alpha) => {
+        pos.push(x, y, z);
+
+        // Random starting offset in a soft swirling cloud around the bouquet
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 1.4 + Math.random() * 2.4;
+        const sz = -1.6 + Math.random() * 4.4;
+        seed.push(Math.cos(ang) * rad, Math.sin(ang) * rad, sz);
+
+        meta.push(role, delay, size, alpha);
+      };
+
+      const sGrid = Array.from({ length: 24 }, (_, i) => lin(0, 1, 24, i));
+      const qGrid = Array.from({ length: 21 }, (_, i) => lin(-1, 1, 21, i));
+
+      // 1) Wrapping paper: spirals upward from bottom to top lip (delay 0.00 -> 0.21)
+      for (let hi = 0; hi < 120; hi++) {
+        const h = lin(-1, 1, 120, hi);
+        const hNorm = (h + 1) * 0.5;
+        const rBase = 0.09 + 1.12 * clip(h, 0, 1) + 0.36 * clip(-h, 0, 1);
+        for (let ci = 0; ci < 150; ci++) {
+          const c = lin(0, 2 * Math.PI, 150, ci);
+          const lip = 1.22 - 0.5 * Math.exp(-4 * (1 + Math.sin(c)));
+          const z = h > 0 ? h * lip : 1.15 * h;
+          const r = rBase * (1 + 0.05 * Math.abs(h) * Math.cos(16 * c));
+          const delay = 0.19 * hNorm + 0.02 * (ci / 149);
+          add(r * Math.cos(c), r * Math.sin(c), z, 2, delay, 3.0, 0.22);
+        }
+      }
+
+      // 2) Bow and ribbon tails (delay 0.18 -> 0.30)
+      for (let ti = 0; ti < 150; ti++) {
+        const t = lin(0, 2 * Math.PI, 150, ti);
+        const st = Math.sin(t);
+        const u = t / (2 * Math.PI);
+        const bowDelay = 0.18 + 0.11 * u;
+        for (let wi = 0; wi < 13; wi++) {
+          const w = lin(-1, 1, 13, wi);
+          add(
+            0.68 * st,
+            0.1 * w - 0.24 - 0.1 * st * st,
+            0.27 * Math.sin(2 * t) + 0.09 * w + 0.03,
+            5,
+            bowDelay,
+            3.2,
+            0.28
+          );
+          for (const side of [-1, 1]) {
+            add(
+              side * (0.5 * u + 0.1 * Math.sin(5 * u)) + 0.08 * w,
+              -0.27 - 0.12 * Math.sin(4 * u) + 0.03 * w,
+              -1.05 * u,
+              5,
+              0.19 + 0.11 * u,
+              3.2,
+              0.28
+            );
+          }
+        }
+      }
+
+      // 3) Leaves fan out one by one (delay 0.26 -> 0.40)
+      for (let k = 0; k < 16; k++) {
+        for (let si = 0; si < 24; si++) {
+          const s = sGrid[si];
+          const w = 0.13 * Math.sin(Math.PI * Math.pow(s, 0.8));
+          const delay = 0.26 + 0.14 * ((k + s * 0.7) / 16.0);
+          for (let qi = 0; qi < 21; qi++) {
+            const q = qGrid[qi];
+            const p0 = turn(0.5 * s, q * w, 1.75 + 0.35 * s - 0.1 * Math.abs(q), k, 0);
+            const p = turn(p0[0], p0[1], p0[2], 2.4 * k, 0.55 + 0.02 * k);
+            add(p[0], p[1], p[2], 3, delay, 2.5, 0.14);
+          }
+        }
+      }
+
+      // 4) Roses bloom one by one, petal by petal (delay 0.36 -> 0.76)
+      for (let k = 0; k < 10; k++) {
+        const a = 2.4 * k - 1.2;
+        const e = 0.74 * Math.sqrt(k / 10);
+        const size = 1.12 - 0.035 * k;
+        const role = k % 2;
+        for (let j = 0; j < 24; j++) {
+          const f = j / 24;
+          for (let si = 0; si < 24; si++) {
+            const s = sGrid[si];
+            const s06 = Math.pow(s, 0.6);
+            const s4 = Math.pow(s, 4);
+            const s5 = s4 * s;
+            const s7 = s5 * s * s;
+            const delay = 0.36 + 0.40 * ((k + f * 0.9 + s * 0.08) / 10.0);
+            for (let qi = 0; qi < 21; qi++) {
+              const q = qGrid[qi];
+              let R = (0.04 + 0.36 * f * bloom) * (0.4 + 0.6 * s06);
+              R += 0.17 * f * bloom * s5;
+              R += 0.02 * f * s4 * Math.cos(9 * q + j);
+              let z = (0.56 - 0.2 * f) * s * (1 - 0.24 * Math.pow(Math.abs(q), 1.6));
+              z -= 0.14 * f + 0.1 * f * bloom * s7;
+              const t = 2.4 * j + q * (1.05 - 0.25 * f);
+              const p = turn(size * R * Math.cos(t), size * R * Math.sin(t), 1.85 + size * z, a, e);
+              add(p[0], p[1], p[2], role, delay, 2.6, 0.11);
+            }
+          }
+        }
+      }
+
+      // 5) Tiny blossoms sparkle into place (delay 0.72 -> 0.86)
+      for (let k = 0; k < 260; k++) {
+        const g = Math.floor(k / 10);
+        const bx = 0.13 * Math.sin(4 * k);
+        const by = 0.13 * Math.cos(7 * k);
+        const bz = 2.3 + 0.13 * Math.sin(9 * k);
+        const a = 2.4 * g + 0.7;
+        const e = 0.92 * Math.sqrt(g / 26);
+        const delay = 0.72 + 0.14 * (k / 259.0);
+        for (let mi = 0; mi < 7; mi++) {
+          const m = lin(0, 1, 7, mi);
+          const r = 0.016 * Math.sin(Math.PI * m);
+          for (let ci = 0; ci < 7; ci++) {
+            const c = lin(0, 2 * Math.PI, 7, ci);
+            const p = turn(bx + r * Math.cos(c), by + r * Math.sin(c), bz + 0.035 * m, a, e);
+            add(p[0], p[1], p[2], 4, delay, 2.8, 0.26);
+          }
+        }
+      }
+
+      // 6) Fairy lights spiral upward around the completed bouquet (delay 0.83 -> 0.98)
+      for (let ti = 0; ti < 420; ti++) {
+        const t = lin(0, 1, 420, ti);
+        const a = 5.2 * Math.PI * t;
+        const R = 1.18 + 0.42 * Math.sin(5 * t + 0.4);
+        const delay = 0.83 + 0.15 * t;
+        for (let w = 0; w < 2; w++) {
+          add(R * Math.cos(a), R * Math.sin(a), -1.15 + 3.75 * t + 0.004 * w, 6, delay, 7.6, 0.85);
+        }
+      }
+
+      return {
+        pos: new Float32Array(pos),
+        seed: new Float32Array(seed),
+        meta: new Float32Array(meta),
+        count: pos.length / 3,
+      };
+    }
+
+    const vsSrc = `
+      attribute vec3 aPos;
+      attribute vec3 aSeed;
+      attribute vec4 aMeta; // role, delay, size, alpha
+
+      uniform float uYaw, uPitch, uDist, uFov, uAspect, uDpr;
+      uniform float uProgress, uFlyDur, uTime, uPulse, uBlend;
+
+      uniform vec3 uA0, uA1, uA2, uA3, uA4, uA5, uA6;
+      uniform vec3 uB0, uB1, uB2, uB3, uB4, uB5, uB6;
+
+      varying vec3 vColor;
+      varying float vAlpha;
+
+      vec3 pickColor(float r, vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4, vec3 c5, vec3 c6) {
+        if (r < 0.5) return c0;
+        if (r < 1.5) return c1;
+        if (r < 2.5) return c2;
+        if (r < 3.5) return c3;
+        if (r < 4.5) return c4;
+        if (r < 5.5) return c5;
+        return c6;
+      }
+
+      void main() {
+        float role = aMeta.x;
+        float delay = aMeta.y;
+        float baseSize = aMeta.z;
+        float baseAlpha = aMeta.w;
+
+        float localT = clamp((uProgress - delay) / uFlyDur, 0.0, 1.0);
+        if (localT <= 0.0) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          gl_PointSize = 0.0;
+          vColor = vec3(0.0);
+          vAlpha = 0.0;
+          return;
+        }
+
+        // Smooth ease-out landing with swirling fly-in motion
+        float eased = 1.0 - pow(1.0 - localT, 3.0);
+        vec3 cur = mix(aSeed, aPos, eased);
+
+        float swirl = (1.0 - eased) * 1.45;
+        float cs = cos(swirl), ss = sin(swirl);
+        cur = vec3(cur.x * cs - cur.y * ss, cur.x * ss + cur.y * cs, cur.z);
+
+        // Camera transform
+        float x = cur.x;
+        float y = cur.y;
+        float z = cur.z - 0.72;
+
+        float cy = cos(uYaw), sy = sin(uYaw);
+        float x1 = x * cy - y * sy;
+        float y1 = x * sy + y * cy;
+
+        float cp = cos(uPitch), sp = sin(uPitch);
+        float z2 = z * cp + y1 * sp;
+        float y2 = y1 * cp - z * sp;
+
+        float depth = max(0.5, uDist + y2);
+        gl_Position = vec4(x1 * uFov / uAspect, z2 * uFov, 0.0, depth);
+
+        // Base color + upward color-wave transition
+        vec3 cA = pickColor(role, uA0, uA1, uA2, uA3, uA4, uA5, uA6);
+        vec3 cB = pickColor(role, uB0, uB1, uB2, uB3, uB4, uB5, uB6);
+        float hNorm = clamp((aPos.z + 1.2) / 3.9, 0.0, 1.0);
+        float wave = clamp(uBlend * 1.45 - hNorm * 0.45, 0.0, 1.0);
+        wave = wave * wave * (3.0 - 2.0 * wave);
+        vec3 col = mix(cA, cB, wave);
+
+        // Arrival spark glow
+        float arrivalBoost = (1.0 - eased) * 0.55;
+        col = mix(col, vec3(1.0, 0.96, 0.88), arrivalBoost * 0.6);
+
+        // Completion shimmer ring sweeping upward
+        float pulseGlow = 0.0;
+        if (uPulse > 0.0 && uPulse < 1.0) {
+          float dist = abs(hNorm - uPulse);
+          pulseGlow = exp(-dist * dist * 42.0) * sin(uPulse * 3.14159265);
+          col = mix(col, vec3(1.0, 0.95, 0.82), pulseGlow * 0.65);
+        }
+
+        // Fairy light twinkle
+        float twinkle = 1.0;
+        if (role > 5.5) {
+          twinkle = 0.72 + 0.28 * sin(uTime * 3.8 + aSeed.x * 11.0 + aPos.z * 5.0);
+        }
+
+        float sizeMult = (1.0 + (1.0 - eased) * 0.9 + pulseGlow * 0.55) * (role > 5.5 ? twinkle : 1.0);
+        gl_PointSize = max(1.0, baseSize * sizeMult * uDpr * (6.0 / depth));
+
+        vColor = col;
+        vAlpha = baseAlpha * localT * twinkle + pulseGlow * 0.22;
+      }
+    `;
+
+    const fsSrc = `
+      precision mediump float;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vec2 d = gl_PointCoord - 0.5;
+        float r2 = dot(d, d);
+        if (r2 > 0.25) discard;
+        float glow = exp(-r2 * 16.0);
+        gl_FragColor = vec4(vColor, glow * vAlpha);
+      }
+    `;
+
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(s));
+      }
+      return s;
+    }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog));
+    }
+    gl.useProgram(prog);
+
+    const data = buildBouquet(1.0);
+
+    function bindAttr(name, arr, size) {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, name);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    }
+
+    bindAttr("aPos", data.pos, 3);
+    bindAttr("aSeed", data.seed, 3);
+    bindAttr("aMeta", data.meta, 4);
+
+    const loc = (n) => gl.getUniformLocation(prog, n);
+    const uYaw = loc("uYaw"), uPitch = loc("uPitch"), uDist = loc("uDist");
+    const uFov = loc("uFov"), uAspect = loc("uAspect"), uDpr = loc("uDpr");
+    const uProgress = loc("uProgress"), uFlyDur = loc("uFlyDur");
+    const uTime = loc("uTime"), uPulse = loc("uPulse"), uBlend = loc("uBlend");
+    const uA = Array.from({ length: 7 }, (_, i) => loc("uA" + i));
+    const uB = Array.from({ length: 7 }, (_, i) => loc("uB" + i));
+
+    function setPalettePair(idxA, idxB) {
+      const pA = PAL_RGB[idxA];
+      const pB = PAL_RGB[idxB];
+      for (let i = 0; i < 7; i++) {
+        gl.uniform3f(uA[i], pA[i][0], pA[i][1], pA[i][2]);
+        gl.uniform3f(uB[i], pB[i][0], pB[i][1], pB[i][2]);
+      }
+    }
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.clearColor(0.016, 0.006, 0.032, 1.0);
+
+    const FLY_DUR = 0.09;
+    const BUILD_END = 1.07;
+    const BUILD_SECONDS = 18.0;
+    const HOLD_AFTER_BUILD = 1.8;
+    const SHIFT_SECONDS = 3.2;
+    const PALETTE_HOLD = 2.6;
+
+    gl.uniform1f(uFlyDur, FLY_DUR);
+
+    let progress = 0.0;
+    let buildDone = false;
+    let speed = 1;
+    let pulse = -1.0;
+
+    let autoColor = true;
+    let palIdx = 0;
+    let nextPalIdx = 1;
+    let blend = 0.0;
+    let shifting = false;
+    let colorTimer = 0.0;
+
+    setPalettePair(0, 1);
+
+    let yaw = 0.0, pitch = 0.28, dist = 6.2, dpr = 1;
+    let dragging = false, lastX = 0, lastY = 0;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(window.innerWidth * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => (dragging = false));
+    window.addEventListener("pointercancel", () => (dragging = false));
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      yaw += (e.clientX - lastX) * 0.008;
+      pitch = clip(pitch + (e.clientY - lastY) * 0.008, -1.2, 1.2);
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    canvas.addEventListener("wheel", (e) => {
+      dist = clip(dist + e.deltaY * 0.004, 3.2, 12.0);
+    }, { passive: true });
+
+    const statusEl = document.getElementById("status");
+    const dotEl = document.getElementById("dot");
+    const barEl = document.getElementById("bar");
+    const barFillEl = document.getElementById("barFill");
+    const replayBtn = document.getElementById("replayBtn");
+    const speedBtn = document.getElementById("speedBtn");
+    const autoColorBtn = document.getElementById("autoColorBtn");
+    const nextColorBtn = document.getElementById("nextColorBtn");
+
+    function setDotColor(hex) {
+      dotEl.style.background = hex;
+      dotEl.style.boxShadow = `0 0 10px ${hex}`;
+    }
+
+    function startShift() {
+      if (shifting) return;
+      nextPalIdx = (palIdx + 1) % PALETTES.length;
+      setPalettePair(palIdx, nextPalIdx);
+      blend = 0.0;
+      shifting = true;
+      colorTimer = 0.0;
+      setDotColor(PALETTES[nextPalIdx].colors[0]);
+    }
+
+    replayBtn.addEventListener("click", () => {
+      progress = 0.0;
+      buildDone = false;
+      pulse = -1.0;
+      palIdx = 0;
+      nextPalIdx = 1;
+      blend = 0.0;
+      shifting = false;
+      colorTimer = 0.0;
+      setPalettePair(0, 1);
+      setDotColor(PALETTES[0].colors[0]);
+      barEl.style.display = "block";
+    });
+
+    speedBtn.addEventListener("click", () => {
+      speed = speed === 1 ? 2 : 1;
+      speedBtn.textContent = `Speed: ${speed}×`;
+    });
+
+    autoColorBtn.addEventListener("click", () => {
+      autoColor = !autoColor;
+      autoColorBtn.textContent = `Auto Color: ${autoColor ? "On" : "Off"}`;
+      autoColorBtn.classList.toggle("active", autoColor);
+    });
+
+    nextColorBtn.addEventListener("click", () => {
+      if (!buildDone) {
+        progress = BUILD_END;
+        buildDone = true;
+        barEl.style.display = "none";
+      }
+      startShift();
+    });
+
+    function stageLabel(p) {
+      if (p < 0.21) return "Wrapping paper...";
+      if (p < 0.30) return "Tying the bow...";
+      if (p < 0.40) return "Placing leaves...";
+      if (p < 0.76) return "Blooming roses...";
+      if (p < 0.86) return "Adding blossoms...";
+      if (p < BUILD_END) return "Lighting fairy lights...";
+      return PALETTES[shifting ? nextPalIdx : palIdx].name;
+    }
+
+    let lastNow = performance.now();
+    let elapsed = 0.0;
+
+    function frame(now) {
+      const dt = Math.min(0.05, (now - lastNow) * 0.001);
+      lastNow = now;
+      elapsed += dt;
+
+      if (!dragging) yaw += 0.28 * dt;
+
+      if (!buildDone) {
+        progress = Math.min(BUILD_END, progress + (BUILD_END / BUILD_SECONDS) * speed * dt);
+        barFillEl.style.width = `${Math.min(100, (progress / BUILD_END) * 100)}%`;
+
+        if (progress >= BUILD_END) {
+          buildDone = true;
+          barEl.style.display = "none";
+          pulse = 0.0;
+        }
+      }
+
+      if (buildDone) {
+        if (pulse >= 0.0) {
+          pulse += dt / 1.8;
+          if (pulse >= 1.0) pulse = -1.0;
+        }
+
+        if (shifting) {
+          blend = Math.min(1.0, blend + dt / SHIFT_SECONDS);
+          if (blend >= 1.0) {
+            palIdx = nextPalIdx;
+            shifting = false;
+            blend = 0.0;
+            setPalettePair(palIdx, (palIdx + 1) % PALETTES.length);
+            setDotColor(PALETTES[palIdx].colors[0]);
+            colorTimer = 0.0;
+          }
+        } else if (autoColor) {
+          colorTimer += dt;
+          if (colorTimer >= PALETTE_HOLD) startShift();
+        }
+      }
+
+      statusEl.textContent = stageLabel(progress);
+
+      const aspect = canvas.width / canvas.height;
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform1f(uYaw, yaw);
+      gl.uniform1f(uPitch, pitch);
+      gl.uniform1f(uDist, dist);
+      gl.uniform1f(uFov, 2.5);
+      gl.uniform1f(uAspect, aspect);
+      gl.uniform1f(uDpr, dpr);
+      gl.uniform1f(uProgress, progress);
+      gl.uniform1f(uTime, elapsed);
+      gl.uniform1f(uPulse, pulse);
+      gl.uniform1f(uBlend, blend);
+
+      gl.drawArrays(gl.POINTS, 0, data.count);
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
